@@ -93,9 +93,9 @@ export function calculateHaversineKm(lat1, lng1, lat2, lng2) {
   const a =
     Math.sin(dLat / 2) * Math.sin(dLat / 2) +
     Math.cos((lat1 * Math.PI) / 180) *
-      Math.cos((lat2 * Math.PI) / 180) *
-      Math.sin(dLng / 2) *
-      Math.sin(dLng / 2);
+    Math.cos((lat2 * Math.PI) / 180) *
+    Math.sin(dLng / 2) *
+    Math.sin(dLng / 2);
   return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
 }
 
@@ -232,12 +232,85 @@ function deterministicHash(str) {
   return h;
 }
 
-function buildDirectGoogleHotelsLink(hotelName, city, checkIn = "", checkOut = "") {
-  const q = encodeURIComponent(`${hotelName} ${city}`.trim());
-  if (checkIn && checkOut) {
-    return `https://www.google.com/travel/hotels?q=${q}&dates=${checkIn}_${checkOut}`;
+const ADMIN_CLUTTER_REGEX =
+  /\b(municipal\s+corporation|municipal\s+council|municipality|nagar\s+nigam|nagar\s+palika|mahanagar\s+palika|panchayat)\b/gi;
+
+/**
+ * Strips administrative clutter from an address/city string so only meaningful
+ * place names remain: "Jaipur Municipal Corporation - 302018, Rajasthan, India"
+ * -> ["Jaipur", "Rajasthan"].
+ */
+export function cleanLocationParts(raw) {
+  const seen = new Set();
+  return String(raw || "")
+    .split(",")
+    .map((part) =>
+      part
+        .replace(ADMIN_CLUTTER_REGEX, " ")
+        .replace(/\b\d{6}\b/g, " ")
+        .replace(/\s*[-\u2013\u2014]\s*(?=$|\s)/g, " ")
+        .replace(/^[\s\-\u2013\u2014]+|[\s\-\u2013\u2014]+$/g, "")
+        .replace(/\s{2,}/g, " ")
+        .trim()
+    )
+    .filter((part) => {
+      const key = part.toLowerCase();
+      if (!part || key === "india" || seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
+}
+
+function pickCleanCity(city, address) {
+  const cityParts = cleanLocationParts(city);
+  if (cityParts.length > 0) return cityParts[0];
+  const addrParts = cleanLocationParts(address);
+  if (addrParts.length >= 2) return addrParts[addrParts.length - 2];
+  return addrParts[0] || "";
+}
+
+/**
+ * Exact Google Maps place listing for a hotel (never Google Search / Google Travel).
+ * Priority: placeId -> googleMapsUri -> "Hotel Name, City" search.
+ */
+export function buildHotelMapsUrl({
+  hotelName = "",
+  city = "",
+  address = "",
+  placeId = "",
+  googleMapsUri = ""
+} = {}) {
+  const name = String(hotelName || "").trim();
+  const cleanCity = pickCleanCity(city, address);
+  const queryText = [name, cleanCity]
+    .filter((part, i, arr) => part && arr.findIndex((x) => x.toLowerCase() === part.toLowerCase()) === i)
+    .join(", ");
+  const query = encodeURIComponent(queryText);
+
+  if (placeId) {
+    return `https://www.google.com/maps/search/?api=1&query=${query}&query_place_id=${encodeURIComponent(placeId)}`;
   }
-  return `https://www.google.com/travel/hotels?q=${q}`;
+  if (googleMapsUri) {
+    return googleMapsUri;
+  }
+  return `https://www.google.com/maps/search/?api=1&query=${query}`;
+}
+
+/**
+ * Single source of truth for the "Book on Partner Site" button.
+ * LiteAPI checkout URL first, otherwise the exact Google Maps listing.
+ */
+export function resolveHotelBookingUrl(hotel, { partnerCheckoutUrl = "", cityName = "" } = {}) {
+  const h = hotel || {};
+  const checkout = partnerCheckoutUrl || h.checkoutUrl;
+  if (checkout) return checkout;
+  return buildHotelMapsUrl({
+    hotelName: h.name,
+    city: cityName,
+    address: h.city,
+    placeId: h.placeId,
+    googleMapsUri: h.googleMapsUri
+  });
 }
 
 export function generateHotelsForCity(cityQuery, curatedHotels = [], stayOptions = {}) {
@@ -271,7 +344,12 @@ export function generateHotelsForCity(cityQuery, curatedHotels = [], stayOptions
       perNightInr,
       totalStayInr: perNightInr * nights,
       checkoutUrl: h.checkoutUrl || null,
-      googleHotelsUrl: h.googleHotelsUrl || buildDirectGoogleHotelsLink(h.name, h.city, checkIn, checkOut)
+      googleHotelsUrl: buildHotelMapsUrl({
+        hotelName: h.name,
+        city: h.city,
+        placeId: h.placeId,
+        googleMapsUri: h.googleMapsUri
+      })
     };
   };
 

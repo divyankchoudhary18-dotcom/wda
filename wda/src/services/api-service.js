@@ -1,4 +1,5 @@
 import {
+  buildHotelMapsUrl,
   calculateHaversineKm,
   estimateWalkingMinutes,
   generateHotelsForCity,
@@ -103,16 +104,41 @@ function hashValue(text) {
   return hash;
 }
 
-export function buildGoogleHotelsUrl({ hotelName, city, checkIn, checkOut, entityId = "" }) {
-  if (entityId) {
-    const baseEntity = `https://www.google.com/travel/hotels/entity/${encodeURIComponent(entityId)}`;
-    return checkIn && checkOut ? `${baseEntity}?dates=${checkIn}_${checkOut}` : baseEntity;
+const NON_LODGING_REGEX =
+  /\b(viraj tower|it park|business park|tech park|corporate|office|school|college|university|academy|hospital|clinic|bank|shopping mall|arcade|commercial complex|apartments|housing society|chs)\b/i;
+
+const LODGING_HINT_REGEX =
+  /\b(hotel|resort|inn|suites|suite|stay|stays|palace|residency|lodge|guest\s*house|guesthouse|hostel|villa|homestay|retreat|haveli|taj|oberoi|marriott|hyatt|radisson|novotel|itc|ginger|lemon tree|treebo|fabhotel|oyo|zostel|sarovar|fern|fortune|clarks|renaissance|westin|sheraton|leela|trident|vivanta|fairfield|courtyard|holiday inn|ramada|wyndham)\b/i;
+
+export function isValidLodgingProperty(name, types = []) {
+  const clean = String(name || "").trim();
+  if (!clean) return false;
+  const hasLodgingHint = LODGING_HINT_REGEX.test(clean);
+  if (NON_LODGING_REGEX.test(clean) && !hasLodgingHint) {
+    return false;
   }
-  const q = encodeURIComponent(`${hotelName} ${city}`.trim());
-  if (checkIn && checkOut) {
-    return `https://www.google.com/travel/hotels?q=${q}&dates=${checkIn}_${checkOut}`;
+  if (Array.isArray(types) && types.length > 0) {
+    const joined = types.join(" ").toLowerCase();
+    const isExplicitLodging = /(lodging|hotel|resort|guest_house|hostel|motel|bed_and_breakfast|accommodation)/.test(
+      joined
+    );
+    if (!isExplicitLodging && !hasLodgingHint) {
+      return false;
+    }
   }
-  return `https://www.google.com/travel/hotels?q=${q}`;
+  return true;
+}
+
+// Kept under its old name so existing imports/call sites keep working.
+// Always returns a Google Maps place URL (never google.com/search or google.com/travel).
+export function buildGoogleHotelsUrl({
+  hotelName,
+  city,
+  address = "",
+  placeId = "",
+  googleMapsUri = ""
+}) {
+  return buildHotelMapsUrl({ hotelName, city, address, placeId, googleMapsUri });
 }
 
 const unsplashHotelPhotoCache = new Map();
@@ -427,7 +453,7 @@ export async function fetchLiteApiHotels({
       rawHotels.forEach((hotel, idx) => {
         const hid = String(hotel?.id || hotel?.hotelId || "").trim();
         const name = String(hotel?.name || "").trim();
-        if (!hid || !name) return;
+        if (!hid || !name || !isValidLodgingProperty(name)) return;
 
         const addressLine = [hotel.address, hotel.city || cityName]
           .map((part) => String(part || "").trim())
@@ -507,7 +533,7 @@ export async function fetchLiteApiHotels({
       const hid = String(item?.hotelId || "").trim();
       const meta = hotelMetaById.get(hid);
       const hotelName = String(meta?.name || item?.hotelName || item?.name || "").trim();
-      if (!hotelName) return null;
+      if (!hotelName || !isValidLodgingProperty(hotelName)) return null;
 
       const firstRoomType = item.roomTypes?.[0] || {};
       const firstRate = firstRoomType.rates?.[0] || {};
@@ -560,6 +586,7 @@ export async function fetchLiteApiHotels({
         googleHotelsUrl: buildGoogleHotelsUrl({
           hotelName,
           city: cityName,
+          address: addressText,
           checkIn,
           checkOut
         }),
@@ -599,14 +626,6 @@ export async function prebookLiteApiOffer({ offerId, liteApiKey }) {
   }
 }
 
-function priceLevelToInr(priceLevel, seed) {
-  if (priceLevel === "PRICE_LEVEL_VERY_EXPENSIVE") return 11500 + (seed % 5) * 450;
-  if (priceLevel === "PRICE_LEVEL_EXPENSIVE") return 6800 + (seed % 6) * 350;
-  if (priceLevel === "PRICE_LEVEL_MODERATE") return 3800 + (seed % 6) * 240;
-  if (priceLevel === "PRICE_LEVEL_INEXPENSIVE") return 1950 + (seed % 5) * 180;
-  return 3100 + (seed % 7) * 260;
-}
-
 function cleanHotelText(value) {
   return String(value || "")
     .replace(/\s*\(\s*(correct\s*location|exact\s*location|approx\.?\s*location|temporarily\s*closed|closed)\s*\)/gi, "")
@@ -629,9 +648,13 @@ async function fetchRealDirectoryHotels({ lat, lng, cityName, checkIn, checkOut,
           "Content-Type": "application/json",
           "X-Goog-Api-Key": config.googlePlacesKey,
           "X-Goog-FieldMask":
-            "places.id,places.displayName,places.formattedAddress,places.rating,places.userRatingCount,places.photos,places.priceLevel"
+            "places.id,places.displayName,places.formattedAddress,places.rating,places.userRatingCount,places.photos,places.priceLevel,places.types,places.location,places.googleMapsUri,places.websiteUri"
         },
-        body: JSON.stringify({ textQuery: `top rated hotels in ${cityName}, India`, maxResultCount: 12 }),
+        body: JSON.stringify({
+          textQuery: `top rated hotels in ${cityName}, India`,
+          includedType: "lodging",
+          maxResultCount: 15
+        }),
         signal
       });
       if (res.ok) {
@@ -640,7 +663,9 @@ async function fetchRealDirectoryHotels({ lat, lng, cityName, checkIn, checkOut,
         let added = 0;
         places.forEach((p, idx) => {
           const name = cleanHotelText(p.displayName?.text);
-          if (!name || seenNames.has(name.toLowerCase()) || collected.length >= 12) return;
+          if (!name || !isValidLodgingProperty(name, p.types) || seenNames.has(name.toLowerCase()) || collected.length >= 12) {
+            return;
+          }
           seenNames.add(name.toLowerCase());
           added += 1;
 
@@ -661,8 +686,14 @@ async function fetchRealDirectoryHotels({ lat, lng, cityName, checkIn, checkOut,
             )}`
             : getHotelArchitecturePhoto(collected.length);
 
+          const placeLat = Number(p.location?.latitude ?? lat);
+          const placeLng = Number(p.location?.longitude ?? lng);
+
           collected.push({
             id: `gp-${p.id || idx}`,
+            placeId: p.id || "",
+            googleMapsUri: p.googleMapsUri || "",
+            websiteUri: p.websiteUri || "",
             name,
             city: address,
             starCategory,
@@ -683,11 +714,14 @@ async function fetchRealDirectoryHotels({ lat, lng, cityName, checkIn, checkOut,
             googleHotelsUrl: buildGoogleHotelsUrl({
               hotelName: name,
               city: cityName,
+              address,
+              placeId: p.id || "",
+              googleMapsUri: p.googleMapsUri || "",
               checkIn,
               checkOut
             }),
-            lat,
-            lng
+            lat: placeLat,
+            lng: placeLng
           });
         });
         if (added > 0) sourcesUsed.push("Google Places API (New)");
@@ -710,12 +744,14 @@ async function fetchRealDirectoryHotels({ lat, lng, cityName, checkIn, checkOut,
         features.forEach((f, idx) => {
           const props = f.properties;
           const name = cleanHotelText(props.name);
-          if (!name || seenNames.has(name.toLowerCase())) return;
+          if (!name || !isValidLodgingProperty(name, props.categories) || seenNames.has(name.toLowerCase())) {
+            return;
+          }
           seenNames.add(name.toLowerCase());
 
           const address = cleanHotelText(props.formatted || `${props.suburb || cityName}, India`);
           const seed = hashValue(name);
-          const rating = Number((4.0 + ((seed % 9) * 0.1)).toFixed(1));
+          const rating = Number((4.0 + (seed % 9) * 0.1).toFixed(1));
           const rawStars =
             props.datasource?.raw?.stars ??
             props.accommodation?.stars ??
@@ -730,9 +766,13 @@ async function fetchRealDirectoryHotels({ lat, lng, cityName, checkIn, checkOut,
           const perNightInr = 2150 + (seed % 8) * 250;
           const freeCancel = idx % 2 === 0;
           const fallbackImg = getHotelArchitecturePhoto(collected.length + geoCandidates.length);
+          const websiteUri = props.website || props.datasource?.raw?.website || "";
 
           geoCandidates.push({
             id: `geo-${seed}-${collected.length + geoCandidates.length}`,
+            placeId: "",
+            googleMapsUri: "",
+            websiteUri,
             name,
             city: address,
             starCategory,
@@ -743,9 +783,8 @@ async function fetchRealDirectoryHotels({ lat, lng, cityName, checkIn, checkOut,
             providerType: "google_hotels",
             providerBadge: "Verified Stay",
             offerId: `GHL-${seed}`,
-            roomCategory: `${idx % 2 === 0 ? "Deluxe Double Room" : "Superior Queen Room"} • ${
-              freeCancel ? "Free Cancellation" : "Standard Policy"
-            }`,
+            roomCategory: `${idx % 2 === 0 ? "Deluxe Double Room" : "Superior Queen Room"} • ${freeCancel ? "Free Cancellation" : "Standard Policy"
+              }`,
             freeCancellation: freeCancel,
             perNightInr,
             totalStayInr: perNightInr * safeNights,
@@ -753,6 +792,7 @@ async function fetchRealDirectoryHotels({ lat, lng, cityName, checkIn, checkOut,
             googleHotelsUrl: buildGoogleHotelsUrl({
               hotelName: name,
               city: cityName,
+              address,
               checkIn,
               checkOut
             }),
@@ -803,12 +843,12 @@ async function fetchRealDirectoryHotels({ lat, lng, cityName, checkIn, checkOut,
           if (collected.length >= 9) break;
           const name = cleanHotelText(el.tags.name);
           const key = name.toLowerCase();
-          if (!name || seenNames.has(key)) continue;
+          if (!name || !isValidLodgingProperty(name, [el.tags?.tourism]) || seenNames.has(key)) continue;
           seenNames.add(key);
           added += 1;
 
           const seed = hashValue(name);
-          const rating = Number((4.0 + ((seed % 9) * 0.1)).toFixed(1));
+          const rating = Number((4.0 + (seed % 9) * 0.1).toFixed(1));
           const starCategory = resolveHotelStarCategory({
             rawStars: el.tags?.stars ?? null,
             name,
@@ -824,9 +864,13 @@ async function fetchRealDirectoryHotels({ lat, lng, cityName, checkIn, checkOut,
             el.tags["addr:city"] || cityName
           ].filter(Boolean);
           const address = cleanHotelText(addressParts.length > 0 ? addressParts.join(", ") : cityName);
+          const websiteUri = el.tags?.website || el.tags?.["contact:website"] || "";
 
           collected.push({
             id: `osm-${el.id}`,
+            placeId: "",
+            googleMapsUri: "",
+            websiteUri,
             name,
             city: address,
             starCategory,
@@ -850,6 +894,7 @@ async function fetchRealDirectoryHotels({ lat, lng, cityName, checkIn, checkOut,
             googleHotelsUrl: buildGoogleHotelsUrl({
               hotelName: name,
               city: cityName,
+              address,
               checkIn,
               checkOut
             }),
@@ -904,11 +949,11 @@ export async function fetchLiveHotels({
 
   const resolved = hasExplicitCoords
     ? {
-        cityName: titleCase(cityName || "India"),
-        lat: Number(lat),
-        lng: Number(lng),
-        source: "Selected City"
-      }
+      cityName: titleCase(cityName || "India"),
+      lat: Number(lat),
+      lng: Number(lng),
+      source: "Selected City"
+    }
     : await resolveCityCoordinates(cityName, knownCities, signal);
 
   const liveProvidersUsed = [];
@@ -1015,7 +1060,14 @@ export async function fetchLiveHotels({
     nights: safeNights
   }).map((h, idx) => ({
     ...h,
-    image: h.image || getHotelArchitecturePhoto(idx)
+    image: h.image || getHotelArchitecturePhoto(idx),
+    googleHotelsUrl: buildGoogleHotelsUrl({
+      hotelName: h.name,
+      city: resolved.cityName,
+      address: h.city,
+      checkIn,
+      checkOut
+    })
   }));
 
   return {
@@ -1024,7 +1076,6 @@ export async function fetchLiveHotels({
     hotels: matchingCurated
   };
 }
-
 
 function slugifyLocationId(prefix, name, lat, lng) {
   const slug = String(name || "place")
@@ -1068,7 +1119,12 @@ export async function searchLiveCities(query, knownCities = [], signal) {
     const cityName = String(candidate.city || candidate.name || "").trim();
     if (!cityName || !Number.isFinite(candidate.lat) || !Number.isFinite(candidate.lng)) return;
     const key = `${cityName.toLowerCase()}|${String(candidate.state || "").toLowerCase()}`;
-    const nameOnlyDup = results.some((r) => r.name.toLowerCase() === cityName.toLowerCase() && Math.abs(r.lat - candidate.lat) < 0.25 && Math.abs(r.lng - candidate.lng) < 0.25);
+    const nameOnlyDup = results.some(
+      (r) =>
+        r.name.toLowerCase() === cityName.toLowerCase() &&
+        Math.abs(r.lat - candidate.lat) < 0.25 &&
+        Math.abs(r.lng - candidate.lng) < 0.25
+    );
     if (seen.has(key) || nameOnlyDup) return;
     seen.add(key);
     results.push(candidate);
@@ -1191,9 +1247,8 @@ function buildAttractionMeta(category, name, addressLine, cityName) {
       price: 600,
       fatiguePoints: 18,
       bestTime: "5:30 AM – 8:00 PM • Best at Sunrise & Sunset",
-      description: `${name} offers relaxing scenic water views and coastal walks around ${cityName}. ${
-        addressLine ? `Located near ${addressLine}.` : ""
-      }`.trim()
+      description: `${name} offers relaxing scenic water views and coastal walks around ${cityName}. ${addressLine ? `Located near ${addressLine}.` : ""
+        }`.trim()
     };
   }
   if (category === "Adventure") {
@@ -1201,18 +1256,16 @@ function buildAttractionMeta(category, name, addressLine, cityName) {
       price: 1200,
       fatiguePoints: 30,
       bestTime: "6:00 AM – 6:30 PM • Comfortable Walking Footwear",
-      description: `${name} is a popular outdoor attraction and nature spot near ${cityName}. ${
-        addressLine ? `Located near ${addressLine}.` : ""
-      }`.trim()
+      description: `${name} is a popular outdoor attraction and nature spot near ${cityName}. ${addressLine ? `Located near ${addressLine}.` : ""
+        }`.trim()
     };
   }
   return {
     price: 800,
     fatiguePoints: 22,
     bestTime: "8:00 AM – 7:00 PM • Ideal Morning Visit",
-    description: `${name} highlights the local heritage and landmarks of ${cityName}. ${
-      addressLine ? `Located near ${addressLine}.` : ""
-    }`.trim()
+    description: `${name} highlights the local heritage and landmarks of ${cityName}. ${addressLine ? `Located near ${addressLine}.` : ""
+      }`.trim()
   };
 }
 
@@ -1240,7 +1293,7 @@ export async function fetchCityAttractions({ cityName, stateName = "India", lat,
     const seen = new Set();
     const attractions = [];
 
-    features.forEach((f, idx) => {
+    features.forEach((f) => {
       const props = f.properties || {};
       const name = cleanHotelText(props.name);
       if (!name || name.toLowerCase() === cleanCity.toLowerCase() || seen.has(name.toLowerCase())) {
@@ -1262,7 +1315,7 @@ export async function fetchCityAttractions({ cityName, stateName = "India", lat,
         state: props.state ? `${props.state}, India` : stateName || "India",
         region: props.state ? `${props.state}, India` : stateName || "India",
         category,
-        rating: Number((4.3 + ((seed % 7) * 0.1)).toFixed(1)),
+        rating: Number((4.3 + (seed % 7) * 0.1).toFixed(1)),
         price: meta.price,
         bestTime: meta.bestTime,
         fatiguePoints: meta.fatiguePoints,

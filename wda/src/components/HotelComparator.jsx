@@ -2,6 +2,7 @@ import React, { useEffect, useState } from "react";
 import {
   analyzeHotelOffers,
   formatStarCategoryLabel,
+  resolveHotelBookingUrl,
   sortAndFilterHotels
 } from "../utils/travelLogic";
 import {
@@ -76,7 +77,7 @@ export default function HotelComparator({
 
   const matchedSelectedCity =
     selectedCity &&
-    (selectedCity.city || selectedCity.name || "").trim().toLowerCase() === queryCity.toLowerCase()
+      (selectedCity.city || selectedCity.name || "").trim().toLowerCase() === queryCity.toLowerCase()
       ? selectedCity
       : null;
 
@@ -279,9 +280,8 @@ export default function HotelComparator({
                   <button
                     key={opt.label}
                     type="button"
-                    className={`btn btn-sm rounded-pill ${
-                      selectedStar === opt.value ? "gt-btn-primary" : "btn-outline-secondary"
-                    }`}
+                    className={`btn btn-sm rounded-pill ${selectedStar === opt.value ? "gt-btn-primary" : "btn-outline-secondary"
+                      }`}
                     onClick={() => setSelectedStar(opt.value)}
                   >
                     {opt.label}
@@ -297,9 +297,8 @@ export default function HotelComparator({
                   <button
                     key={opt.label}
                     type="button"
-                    className={`btn btn-sm rounded-pill ${
-                      minRating === opt.value ? "gt-btn-primary" : "btn-outline-secondary"
-                    }`}
+                    className={`btn btn-sm rounded-pill ${minRating === opt.value ? "gt-btn-primary" : "btn-outline-secondary"
+                      }`}
                     onClick={() => setMinRating(opt.value)}
                   >
                     {opt.label}
@@ -336,9 +335,7 @@ export default function HotelComparator({
               <a
                 href={buildGoogleHotelsUrl({
                   hotelName: "hotels",
-                  city: queryCity,
-                  checkIn,
-                  checkOut
+                  city: queryCity
                 })}
                 target="_blank"
                 rel="noopener noreferrer"
@@ -358,8 +355,8 @@ export default function HotelComparator({
                 hotel.providerType === "amadeus"
                   ? "text-bg-success"
                   : hotel.providerType === "liteapi"
-                  ? "text-bg-primary"
-                  : "text-bg-info";
+                    ? "text-bg-primary"
+                    : "text-bg-info";
 
               const fallbackPhoto = getHotelArchitecturePhoto(idx);
               const cardPhoto = hotel.image || fallbackPhoto;
@@ -452,16 +449,10 @@ export default function HotelComparator({
         const osmUrl = hasCoords
           ? `https://www.openstreetmap.org/?mlat=${modalLat}&mlon=${modalLng}#map=15/${modalLat}/${modalLng}`
           : `https://www.openstreetmap.org/search?query=${encodeURIComponent(`${hotel.name} ${hotel.city}`)}`;
-        const externalBookUrl =
-          partnerCheckoutUrl ||
-          hotel.checkoutUrl ||
-          hotel.googleHotelsUrl ||
-          buildGoogleHotelsUrl({
-            hotelName: hotel.name,
-            city: hotel.city,
-            checkIn,
-            checkOut
-          });
+        const externalBookUrl = resolveHotelBookingUrl(hotel, {
+          partnerCheckoutUrl,
+          cityName: resolvedLocation?.cityName || queryCity
+        });
 
         return (
           <>
@@ -587,8 +578,8 @@ export default function HotelComparator({
                           {hasCoords
                             ? `${modalLat.toFixed(4)}°N, ${modalLng.toFixed(4)}°E`
                             : resolvedLocation
-                            ? `${resolvedLocation.lat.toFixed(4)}°N, ${resolvedLocation.lng.toFixed(4)}°E`
-                            : hotel.city}
+                              ? `${resolvedLocation.lat.toFixed(4)}°N, ${resolvedLocation.lng.toFixed(4)}°E`
+                              : hotel.city}
                         </strong>
                       </div>
                       <a
@@ -602,7 +593,7 @@ export default function HotelComparator({
                     </div>
                   </div>
 
-                  <div className="modal-footer border-top d-flex justify-content-end gap-2">
+                  <div className="modal-footer border-top d-flex flex-wrap justify-content-end gap-2">
                     <button
                       type="button"
                       className="btn btn-sm btn-outline-secondary"
@@ -610,6 +601,16 @@ export default function HotelComparator({
                     >
                       Close
                     </button>
+                    {hotel.websiteUri && (
+                      <a
+                        href={hotel.websiteUri}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="btn btn-sm btn-outline-primary"
+                      >
+                        Official Website ↗
+                      </a>
+                    )}
                     <a
                       href={externalBookUrl}
                       target="_blank"
